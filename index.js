@@ -118,10 +118,7 @@ async function handle(hostname, port, chunk, ws, readable, proxyHost) {
   } catch {
     reader.releaseLock();
     socket.close();
-    if (proxyHost) {
-      const { hostname, port } = new URL(`http://${proxyHost}`);
-      return handle(hostname, +port || 443, chunk, ws, readable);
-    }
+    if (proxyHost) return proxy(proxyHost, ws, chunk, readable);
     return;
   }
   ws.send(new Uint8Array(2));
@@ -135,3 +132,34 @@ async function handle(hostname, port, chunk, ws, readable, proxyHost) {
     );
   }
 }
+
+async function proxy(host, ws, chunk, readable) {
+  const resp = await fetch(`https://${host}`, {
+    headers: { Upgrade: "websocket" },
+  });
+  const proxyWs = resp.webSocket;
+  if (!proxyWs) return;
+  try {
+    proxyWs.accept();
+    proxyWs.binaryType = "arraybuffer";
+    ws.send(new Uint8Array(2));
+    chunk.length && proxyWs.send(chunk);
+    const close = () => proxyWs.close();
+    readable
+      .pipeTo(
+        new WritableStream({
+          write: (chunk) => proxyWs.send(chunk),
+          close,
+          abort: close,
+        }),
+      )
+      .catch(Function.prototype);
+    await new Promise((resolve, reject) => {
+      proxyWs.addEventListener("message", (event) => ws.send(event.data));
+      proxyWs.addEventListener("close", resolve);
+      proxyWs.addEventListener("error", reject);
+    });
+  } finally {
+    proxyWs.close();
+  }
+};
